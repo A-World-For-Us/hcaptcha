@@ -79,7 +79,11 @@ defmodule Hcaptcha.Template do
     query =
       [render: "explicit"] ++ if(options[:hl], do: [hl: options[:hl]], else: [])
 
-    @api_url <> "?" <> URI.encode_query(query)
+    :hcaptcha
+    |> Application.get_env(:api_url, @api_url)
+    |> URI.parse()
+    |> URI.append_query(URI.encode_query(query))
+    |> URI.to_string()
   end
 
   defp attributes(attributes) do

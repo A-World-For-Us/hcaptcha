@@ -101,6 +101,38 @@ for (const { name, open, fill } of invisiblePages) {
   });
 }
 
+const mockPages = [
+  { name: "template", open: (page) => page.goto("/invisible?mock=1500"), fill: async () => {} },
+  {
+    name: "LiveView component",
+    open: async (page) => {
+      await page.goto("/?mock=1500");
+      await page.waitForFunction(() => window.liveSocket?.isConnected());
+    },
+    fill: (page) => page.fill("#email", "a@example.com"),
+  },
+];
+
+for (const { name, open, fill } of mockPages) {
+  test(`${name}, mock: calls no hCaptcha host and posts the test token once after a triple click`, async ({
+    page,
+  }) => {
+    const tracked = await trackPage(page);
+    const hcaptchaRequests = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).hostname.endsWith("hcaptcha.com")) hcaptchaRequests.push(request);
+    });
+    await open(page);
+    await fill(page);
+    await page.click("#submit-button", { clickCount: 3, delay: 20 });
+
+    await expect(page.locator("body")).toHaveText("ok");
+    expect(verifyPosts(tracked)).toHaveLength(1);
+    expect(field(verifyPosts(tracked)[0], "h-captcha-response")).toBe(TEST_TOKEN);
+    expect(hcaptchaRequests).toEqual([]);
+  });
+}
+
 test.describe("invisible widget", () => {
   test("verifies the test token without a CSP violation", async ({ page }) => {
     const tracked = await trackPage(page);

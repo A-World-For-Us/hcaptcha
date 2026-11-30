@@ -42,6 +42,10 @@ The new `:nonce` option sets the CSP nonce on the inline script and on the scrip
 
 New `Hcaptcha.Components.hcaptcha/1` component and `Hcaptcha` JavaScript hook for LiveView forms. The server calls `Hcaptcha.Components.execute/2`, then the hook runs the challenge and posts the form to its controller, with the same timeouts as the template. `phoenix_live_view` and `plug` are optional dependencies.
 
+### Mock API
+
+The new `:api_url` config sets the URL of the hCaptcha API script. The new `Hcaptcha.MockApi` plug serves a fake script for development: each challenge waits a delay, then answers with the test token.
+
 ### Migration
 
 #### Template
