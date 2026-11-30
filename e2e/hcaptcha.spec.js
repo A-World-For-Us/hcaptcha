@@ -47,19 +47,27 @@ async function countExecutes(page, delayMs = 0) {
 const verifyPosts = (tracked) => tracked.posts.filter((post) => post.path === "/verify");
 const field = (post, name) => new URLSearchParams(post.body).get(name);
 
-async function openLogin(page) {
-  await page.goto("/");
+async function openLogin(page, path = "/") {
+  await page.goto(path);
   await page.waitForFunction(() => window.liveSocket?.isConnected());
-  await expect(page.locator("#captcha")).toHaveAttribute("data-sitekey", TEST_SITEKEY);
+}
+
+// The widget appears with a LiveView patch, at the password step.
+async function fillLogin(page) {
+  await page.fill("#email", "a@example.com");
+  await page.click("#submit-button");
+  await expect(page.locator("#password")).toBeVisible();
+  await expect(page.locator("#captcha")).toHaveAttribute("data-hcaptcha", /sitekey/);
 }
 
 const invisiblePages = [
   { name: "template", open: (page) => page.goto("/invisible"), fill: async () => {} },
   {
-    name: "LiveView component",
-    open: openLogin,
-    fill: (page) => page.fill("#email", "a@example.com"),
+    name: "component on a controller page",
+    open: (page) => page.goto("/component"),
+    fill: async () => {},
   },
+  { name: "LiveView login", open: (page) => openLogin(page), fill: fillLogin },
 ];
 
 const blocked = [
@@ -103,14 +111,7 @@ for (const { name, open, fill } of invisiblePages) {
 
 const mockPages = [
   { name: "template", open: (page) => page.goto("/invisible?mock=1500"), fill: async () => {} },
-  {
-    name: "LiveView component",
-    open: async (page) => {
-      await page.goto("/?mock=1500");
-      await page.waitForFunction(() => window.liveSocket?.isConnected());
-    },
-    fill: (page) => page.fill("#email", "a@example.com"),
-  },
+  { name: "LiveView login", open: (page) => openLogin(page, "/?mock=1500"), fill: fillLogin },
 ];
 
 for (const { name, open, fill } of mockPages) {
@@ -171,11 +172,32 @@ test.describe("checkbox widget", () => {
   });
 });
 
-test.describe("LiveView component", () => {
-  test("posts the test token with the CSRF token after a native submit", async ({ page }) => {
+test.describe("layout form on a page with a LiveView", () => {
+  test("runs one challenge, from the inline script only, and logs no hook error", async ({
+    page,
+  }) => {
+    const tracked = await trackPage(page);
+    const executes = await countExecutes(page, 1500);
+    const errors = [];
+    page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+    await openLogin(page, "/outside");
+    await expect(page.locator("#empty-live")).toBeVisible();
+    await expect(page.locator("#layout-captcha")).not.toHaveAttribute("phx-hook");
+    await page.click("#submit-button", { clickCount: 3, delay: 20 });
+
+    await expect(page.locator("body")).toHaveText("ok");
+    expect(verifyPosts(tracked)).toHaveLength(1);
+    expect(executes()).toBe(1);
+    expect(errors).toEqual([]);
+    expect(tracked.violations).toEqual([]);
+  });
+});
+
+test.describe("LiveView login", () => {
+  test("posts the test token with the CSRF token through phx-trigger-action", async ({ page }) => {
     const tracked = await trackPage(page);
     await openLogin(page);
-    await page.fill("#email", "a@example.com");
+    await fillLogin(page);
     await page.click("#submit-button");
 
     await expect(page.locator("body")).toHaveText("ok");
@@ -183,18 +205,46 @@ test.describe("LiveView component", () => {
     const body = new URLSearchParams(verifyPosts(tracked)[0].body);
     expect(body.get("h-captcha-response")).toBe(TEST_TOKEN);
     expect(body.get("_csrf_token")).toBeTruthy();
+    expect(body.get("login[email]")).toBe("a@example.com");
+    expect(tracked.violations).toEqual([]);
+  });
+});
+
+test.describe("LiveView phx-submit", () => {
+  test("gets the token in the event params, with one challenge for a triple click", async ({
+    page,
+  }) => {
+    const tracked = await trackPage(page);
+    const executes = await countExecutes(page, 1500);
+    await openLogin(page, "/check");
+    await page.click("#submit-button", { clickCount: 3, delay: 20 });
+
+    await expect(page.locator("#results")).toHaveText("ok:x");
+    await page.waitForTimeout(1000);
+    await expect(page.locator("#results")).toHaveText("ok:x");
+    expect(executes()).toBe(1);
+    expect(tracked.posts).toEqual([]);
     expect(tracked.violations).toEqual([]);
   });
 
-  test("ignores a server event without the widget id", async ({ page }) => {
-    const tracked = await trackPage(page);
+  test("runs a new challenge for the next submit on the same page", async ({ page }) => {
     const executes = await countExecutes(page);
-    await openLogin(page);
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent("phx:hcaptcha:execute")));
-    await page.waitForTimeout(1500);
+    await openLogin(page, "/check");
+    await page.click("#submit-button");
+    await expect(page.locator("#results")).toHaveText("ok:x");
+    await page.fill("#name", "y");
+    await page.click("#submit-button");
 
-    expect(executes()).toBe(0);
-    expect(tracked.posts).toEqual([]);
+    await expect(page.locator("#results")).toHaveText("ok:x,ok:y");
+    expect(executes()).toBe(2);
+  });
+
+  test("sends the event without a token when the hCaptcha script is blocked", async ({ page }) => {
+    await page.route(/https:\/\/js\.hcaptcha\.com\//, (route) => route.abort());
+    await openLogin(page, "/check");
+    await page.click("#submit-button");
+
+    await expect(page.locator("#results")).toHaveText("missing_input_response:x");
   });
 });
 

@@ -72,4 +72,32 @@ describe("mock API script", () => {
     expect(callback).toHaveBeenCalledWith(TOKEN);
     expect(win.document.querySelector('[name="h-captcha-response"]').value).toBe(TOKEN);
   });
+
+  it("keeps the token in a field of the container, which reset empties", async () => {
+    const win = load("delay=500");
+    const id = win.hcaptcha.render("w", { size: "invisible" });
+    const field = win.document.querySelector('#w [name="h-captcha-response"]');
+    expect(field.value).toBe("");
+
+    win.hcaptcha.execute(id, { async: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(field.value).toBe(TOKEN);
+    expect(win.hcaptcha.getResponse(id)).toBe(TOKEN);
+
+    win.hcaptcha.reset(id);
+    expect(field.value).toBe("");
+  });
+
+  it("takes the field and the label out of the container on remove, and closes a running challenge", async () => {
+    const win = load("delay=500");
+    const id = win.hcaptcha.render("w", { size: "invisible" });
+    const closed = vi.fn();
+    win.hcaptcha.execute(id, { async: true }).catch(closed);
+
+    win.hcaptcha.remove(id);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(win.document.getElementById("w").children).toHaveLength(0);
+    expect(closed).toHaveBeenCalledWith("challenge-closed");
+  });
 });

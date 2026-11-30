@@ -4,6 +4,7 @@ defmodule Hcaptcha.ComponentsTest do
   import Phoenix.Component
   import Phoenix.LiveViewTest
   import Hcaptcha.Components
+  import Hcaptcha.WidgetHTML
 
   defp render_widget(assigns) do
     rendered_to_string(~H"<.hcaptcha {@attrs} />")
@@ -11,30 +12,55 @@ defmodule Hcaptcha.ComponentsTest do
 
   defp widget(attrs), do: render_widget(%{attrs: Map.new(attrs)})
 
-  test "renders the element the hook expects" do
-    html = widget(id: "captcha")
+  test "renders the container the hook expects, then the script for pages without LiveView" do
+    html = widget(id: "captcha", size: "invisible")
 
-    assert html =~ ~s(id="captcha")
-    assert html =~ ~s(phx-hook="Hcaptcha")
-    assert html =~ ~s(phx-update="ignore")
-    assert html =~ ~s(data-sitekey="#{Hcaptcha.TestKeys.sitekey()}")
-    assert html =~ ~s(data-src="https://js.hcaptcha.com/1/api.js?render=explicit")
+    assert html =~ ~r/<div id="captcha" class="" phx-hook="Hcaptcha" phx-update="ignore"/
+    assert html =~ ~r/<\/div>\n<script>\/\/ Generated from assets\/js\/template.js/
+    assert html =~ ~s(var{id,nonce}={"id":"captcha","nonce":null};)
+
+    assert config(html) == %{
+             "invisible" => true,
+             "src" => "https://js.hcaptcha.com/1/api.js?render=explicit",
+             "callback" => nil,
+             "onload" => nil,
+             "widget" => %{"sitekey" => Hcaptcha.TestKeys.sitekey(), "size" => "invisible"}
+           }
   end
 
-  test "renders each attribute, escaped" do
-    cases = [
-      {[sitekey: "other"], ~s(data-sitekey="other")},
-      {[hl: "fr"], "render=explicit&amp;hl=fr"},
-      {[class: "mt-2"], ~s(class="mt-2")},
-      {[hl: ~s("><script>)], "hl=%22%3E%3Cscript%3E"}
-    ]
+  test "passes each attribute to the widget, escaped" do
+    html =
+      widget(
+        id: "c",
+        sitekey: "other",
+        theme: "dark",
+        tabindex: 2,
+        hl: "fr",
+        callback: "done",
+        onload: "ready",
+        class: "mt-2",
+        nonce: ~s(a"b),
+        "data-test": "x"
+      )
 
-    for {attrs, expected} <- cases do
-      html = widget([id: "c"] ++ attrs)
+    assert %{
+             "src" => "https://js.hcaptcha.com/1/api.js?render=explicit&hl=fr",
+             "callback" => "done",
+             "onload" => "ready",
+             "widget" => %{"sitekey" => "other", "theme" => "dark", "tabindex" => "2"}
+           } = config(html)
 
-      assert html =~ expected
-      refute html =~ "<script>"
-    end
+    assert html =~ ~s(class="mt-2")
+    assert html =~ ~s(data-test="x")
+    assert html =~ ~s(<script nonce="a&quot;b">)
+    assert html =~ ~s("nonce":"a\\"b")
+  end
+
+  test "escapes values that could close the script" do
+    html = widget(id: "</script><script>x", theme: "</script>")
+
+    assert length(Regex.scan(~r/<\/script>/, html)) == 1
+    refute html =~ "<script>x"
   end
 
   test "raises when no sitekey resolves" do
@@ -44,13 +70,5 @@ defmodule Hcaptcha.ComponentsTest do
 
     assert_raise ArgumentError, ~r/no sitekey/, fn -> widget(id: "c") end
     assert widget(id: "c", sitekey: "given") =~ "given"
-  end
-
-  test "execute pushes the event with the widget id" do
-    socket = %Phoenix.LiveView.Socket{}
-
-    pushed = execute(socket, "captcha")
-
-    assert pushed.private.live_temp.push_events == [["hcaptcha:execute", %{id: "captcha"}]]
   end
 end

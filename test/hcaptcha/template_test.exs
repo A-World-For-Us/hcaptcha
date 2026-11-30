@@ -1,14 +1,11 @@
 defmodule Hcaptcha.TemplateTest do
   use ExUnit.Case, async: true
 
+  import Hcaptcha.WidgetHTML
+
   alias Hcaptcha.Template
 
   defp ids(html), do: Regex.scan(~r/id="(h-captcha-[0-9a-f]+)"/, html) |> Enum.map(&List.last/1)
-
-  defp config(html) do
-    [_, json] = Regex.run(~r/run\((\{.*\})\);\}\)\(\);\n<\/script>\z/s, html)
-    Jason.decode!(json)
-  end
 
   test "puts the widget settings in the config and leaves out nil ones" do
     html =
@@ -23,8 +20,8 @@ defmodule Hcaptcha.TemplateTest do
         class: "my-captcha"
       )
 
-    assert html =~ ~s|<div class="my-captcha" id=|
-    refute html =~ "data-"
+    assert html =~
+             ~r|<div id="h-captcha-[0-9a-f]+" class="my-captcha" phx-hook="Hcaptcha" phx-update="ignore" data-hcaptcha=|
 
     assert %{
              "widget" => %{
@@ -49,8 +46,8 @@ defmodule Hcaptcha.TemplateTest do
     [id1, id2] = ids(html)
 
     assert id1 != id2
-    assert html =~ ~s("id":"#{id1}")
-    assert html =~ ~s("id":"#{id2}")
+
+    assert [%{"id" => ^id1}, %{"id" => ^id2}] = script_configs(html)
   end
 
   test "escapes class and nonce in attributes" do
@@ -74,7 +71,7 @@ defmodule Hcaptcha.TemplateTest do
     assert length(Regex.scan(~r/<\/script>/, html)) == 1
 
     decoded = config(html)
-    assert decoded["nonce"] == "\"><script>x</script>"
+    assert script_config(html)["nonce"] == "\"><script>x</script>"
     assert decoded["onload"] == "a</script>b\u{2028}"
     assert decoded["widget"]["theme"] == "\"><script>alert(1)</script>"
   end
@@ -94,12 +91,12 @@ defmodule Hcaptcha.TemplateTest do
   test "sets the nonce on the inline script and in its config; an empty nonce is no attribute" do
     html = Template.display(nonce: "abc")
     assert html =~ ~s(<script nonce="abc">)
-    assert config(html)["nonce"] == "abc"
+    assert script_config(html)["nonce"] == "abc"
 
     for options <- [[], [nonce: ""]] do
       html = Template.display(options)
       assert html =~ "<script>"
-      assert config(html)["nonce"] in [nil, ""]
+      assert script_config(html)["nonce"] in [nil, ""]
     end
   end
 

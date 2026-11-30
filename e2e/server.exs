@@ -40,6 +40,16 @@ defmodule E2E.Router do
     """)
   end
 
+  get "/component" do
+    widget =
+      %{nonce: conn.assigns.csp_nonce}
+      |> E2E.ComponentPage.render()
+      |> Phoenix.HTML.Safe.to_iodata()
+      |> IO.iodata_to_binary()
+
+    page(conn, "Component", widget)
+  end
+
   get "/checkbox" do
     widget = Hcaptcha.Template.display(nonce: conn.assigns.csp_nonce)
 
@@ -179,6 +189,11 @@ defmodule E2E.Layouts do
         </script>
       </head>
       <body>
+        <form :if={assigns[:widget_in_layout]} id="signup" action="/verify" method="post">
+          <input type="text" name="name" id="name" value="x" />
+          <Hcaptcha.Components.hcaptcha id="layout-captcha" size="invisible" nonce={@csp_nonce} />
+          <button type="submit" id="submit-button">Sign up</button>
+        </form>
         {@inner_content}
       </body>
     </html>
@@ -191,22 +206,86 @@ defmodule E2E.LoginLive do
   import Hcaptcha.Components
 
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, form: to_form(%{"email" => ""}, as: :login))}
+    {:ok,
+     assign(socket, form: to_form(%{"email" => ""}, as: :login), step: :email, trigger: false)}
   end
 
   def render(assigns) do
     ~H"""
     <h1>LiveView login</h1>
-    <.form for={@form} id="login" action="/verify" method="post" phx-submit="submit">
+    <.form
+      for={@form}
+      id="login"
+      action="/verify"
+      method="post"
+      phx-submit="submit"
+      phx-trigger-action={@trigger}
+    >
       <input type="email" name={@form[:email].name} id="email" value={@form[:email].value} />
-      <.hcaptcha id="captcha" />
-      <button type="submit" id="submit-button">Log in</button>
+      <.hcaptcha :if={@step == :password} id="captcha" size="invisible" />
+      <input :if={@step == :password} type="password" name="login[password]" id="password" />
+      <button type="submit" id="submit-button">Continue</button>
     </.form>
     """
   end
 
+  def handle_event("submit", %{"login" => params}, %{assigns: %{step: :email}} = socket) do
+    {:noreply, assign(socket, form: to_form(params, as: :login), step: :password)}
+  end
+
   def handle_event("submit", _params, socket) do
-    {:noreply, Hcaptcha.Components.execute(socket, "captcha")}
+    {:noreply, assign(socket, trigger: true)}
+  end
+end
+
+defmodule E2E.CheckLive do
+  use Phoenix.LiveView
+  import Hcaptcha.Components
+
+  def mount(_params, session, socket) do
+    {:ok, assign(socket, results: [], nonce: session["csp_nonce"])}
+  end
+
+  def render(assigns) do
+    ~H"""
+    <h1>LiveView check</h1>
+    <form id="check" phx-submit="check">
+      <input type="text" name="name" id="name" value="x" />
+      <.hcaptcha id="captcha" size="invisible" nonce={@nonce} />
+      <button type="submit" id="submit-button">Check</button>
+    </form>
+    <p id="results">{Enum.join(@results, ",")}</p>
+    """
+  end
+
+  def handle_event("check", params, socket) do
+    result =
+      case Hcaptcha.verify(params["h-captcha-response"]) do
+        {:ok, _response} -> "ok"
+        {:error, [error]} -> Atom.to_string(error)
+      end
+
+    {:noreply, assign(socket, results: socket.assigns.results ++ ["#{result}:#{params["name"]}"])}
+  end
+end
+
+defmodule E2E.EmptyLive do
+  use Phoenix.LiveView
+
+  def render(assigns), do: ~H"<p id='empty-live'>LiveView next to the layout form</p>"
+end
+
+defmodule E2E.ComponentPage do
+  use Phoenix.Component
+
+  def render(assigns) do
+    ~H"""
+    <form id="signup" action="/verify" method="post">
+      <input type="text" name="name" id="name" value="x" />
+      <Hcaptcha.Components.hcaptcha id="captcha" size="invisible" nonce={@nonce} />
+      <button type="submit" id="submit-button">Sign up</button>
+    </form>
+    """
   end
 end
 
@@ -224,16 +303,26 @@ defmodule E2E.Web do
     plug(:mock)
   end
 
+  scope "/outside" do
+    pipe_through(:browser)
+    pipe_through(:widget_in_layout)
+
+    live("/", E2E.EmptyLive)
+  end
+
   scope "/" do
     pipe_through(:browser)
 
-    live_session :default do
+    live_session :default, session: {__MODULE__, :live_session, []} do
       live("/", E2E.LoginLive)
+      live("/check", E2E.CheckLive)
     end
   end
 
   forward("/", E2E.Router)
 
+  def widget_in_layout(conn, _opts), do: assign(conn, :widget_in_layout, true)
+  def live_session(conn), do: %{"csp_nonce" => conn.assigns.csp_nonce}
   def csp(conn, opts), do: E2E.Router.csp(conn, opts)
   def mock(conn, opts), do: E2E.Router.mock(conn, opts)
 end

@@ -1,404 +1,288 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const SRC = "https://js.hcaptcha.com/1/api.js?render=explicit";
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await tick();
+};
 
 let Hcaptcha;
 let api;
-let submit;
+let pushed;
 
 function fakeApi() {
+  const calls = [];
   return {
-    render: vi.fn(() => "widget-1"),
+    calls,
+    render: vi.fn((el, options) => {
+      api.options = options;
+      return "widget-1";
+    }),
     execute: vi.fn((id, options) => {
       if (!options?.async) throw new Error("execute needs { async: true }");
-      return Promise.resolve({ response: "token-1", key: "k" });
+      return new Promise((resolve, reject) => calls.push({ resolve, reject }));
     }),
     reset: vi.fn(),
     remove: vi.fn(),
   };
 }
 
-function scripts() {
-  return [...document.head.querySelectorAll("script")];
-}
-
-function onloadName(script) {
-  return new URL(script.src).searchParams.get("onload");
-}
+const scripts = () => [...document.head.querySelectorAll("script")];
 
 function bootApi() {
   window.hcaptcha = api;
-  window[onloadName(scripts()[0])]();
+  window[new URL(scripts()[0].src).searchParams.get("onload")]();
 }
 
-function mount({ id = "captcha", attrs = {}, method = "post" } = {}) {
-  const form = document.createElement("form");
-  form.method = method;
-  const el = document.createElement("div");
-  el.id = id;
-  Object.assign(el.dataset, {
-    sitekey: "site",
-    src: "https://js.hcaptcha.com/1/api.js?render=explicit",
-    ...attrs,
+function mount({ id = "captcha", config = {}, form = '<form phx-submit="save">' } = {}) {
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `${form}<input name="email" value="a@example.com"><div id="${id}"></div>
+     <button id="${id}-go">Go</button></form>`,
+  );
+  const el = document.getElementById(id);
+  el.dataset.hcaptcha = JSON.stringify({
+    invisible: true,
+    src: SRC,
+    callback: null,
+    onload: null,
+    widget: { sitekey: "site", size: "invisible" },
+    ...config,
   });
-  form.appendChild(el);
-  document.body.appendChild(form);
-
-  const handlers = {};
   const hook = Object.create(Hcaptcha);
   hook.el = el;
-  hook.handleEvent = (name, fn) => (handlers[name] = fn);
   hook.mounted();
-  return {
-    hook,
-    el,
-    form,
-    handlers,
-    push: (payload = { id: el.id }) => handlers["hcaptcha:execute"](payload),
-  };
+  return { hook, el, form: el.closest("form"), button: document.getElementById(`${id}-go`) };
 }
 
-const tokenField = (form) => form.querySelector('[name="h-captcha-response"]');
-
-const pending = () => {
-  let resolve;
-  const promise = new Promise((r) => (resolve = r));
-  return { promise, resolve };
-};
-
-async function withFakeTimers(run) {
-  vi.useFakeTimers();
-  try {
-    await run();
-  } finally {
-    vi.useRealTimers();
-  }
+// Acts as LiveView, which listens to submit on window in the bubbling phase.
+function onLiveSubmit(event) {
+  if (!event.target.hasAttribute("phx-submit")) return;
+  event.preventDefault();
+  pushed.push(Object.fromEntries(new FormData(event.target, event.submitter)));
 }
 
 beforeEach(async () => {
-  vi.restoreAllMocks();
-  submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
   document.head.innerHTML = "";
   document.body.innerHTML = "";
   delete window.hcaptcha;
+  delete window.hcaptchaElixir;
   api = fakeApi();
+  pushed = [];
+  window.addEventListener("submit", onLiveSubmit);
   vi.resetModules();
   ({ Hcaptcha } = await import("../js/hcaptcha.js"));
 });
 
+afterEach(() => {
+  window.removeEventListener("submit", onLiveSubmit);
+  vi.restoreAllMocks();
+});
+
 describe("script loading", () => {
-  it("adds one script with the page nonce and the language for two hooks", () => {
+  it("adds one script for two hooks, with the nonce of the page scripts", () => {
     const pageScript = document.createElement("script");
     pageScript.nonce = "n0nce";
     document.body.append(pageScript);
-    mount({ id: "a", attrs: { src: "https://js.hcaptcha.com/1/api.js?render=explicit&hl=fr" } });
+    mount({ id: "a" });
     mount({ id: "b" });
 
     expect(scripts()).toHaveLength(1);
     expect(scripts()[0].nonce).toBe("n0nce");
-    expect(scripts()[0].src).toMatch(
-      /^https:\/\/js\.hcaptcha\.com\/1\/api\.js\?render=explicit&hl=fr&onload=hcaptchaLiveViewOnload\d+$/,
-    );
+    expect(scripts()[0].src).toBe(`${SRC}&onload=hcaptchaElixirOnload`);
   });
 
-  it("adds no nonce when the page has no script with one", () => {
-    mount();
-
-    expect(scripts()[0].nonce).toBe("");
-  });
-
-  it("renders every hook only after the onload callback", async () => {
+  it("renders every hook with its settings only after the onload callback", async () => {
     mount({ id: "a" });
     mount({ id: "b" });
-    await flush();
+    await settle();
     expect(api.render).not.toHaveBeenCalled();
 
     bootApi();
-    await flush();
+    await settle();
 
     expect(api.render).toHaveBeenCalledTimes(2);
-    expect(api.render).toHaveBeenCalledWith(
-      expect.any(HTMLElement),
-      expect.objectContaining({ sitekey: "site", size: "invisible" }),
-    );
+    expect(api.options).toMatchObject({ sitekey: "site", size: "invisible" });
   });
 
-  it("reuses an existing window.hcaptcha and adds no script", async () => {
-    window.hcaptcha = api;
-    mount();
-    await flush();
-
-    expect(scripts()).toHaveLength(0);
-    expect(api.render).toHaveBeenCalledTimes(1);
-  });
-
-  it("loads again after a failure", async () => {
-    mount();
+  it("loads the script again for a hook mounted after a failure", async () => {
+    mount({ id: "a" });
     scripts()[0].onerror();
-    await flush();
+    await settle();
+    expect(scripts()).toHaveLength(0);
+
     mount({ id: "b" });
 
     expect(scripts()).toHaveLength(1);
   });
 });
 
-describe("challenge", () => {
-  it("writes the token, keeps the other fields and submits natively", async () => {
-    const { form, push } = mount();
-    form.insertAdjacentHTML(
-      "afterbegin",
-      '<input type="hidden" name="_csrf_token" value="csrf-1"><input name="submit" value="x">',
-    );
-    let sent;
-    submit.mockImplementation(function () {
-      sent = Object.fromEntries(new FormData(this));
+describe("phx-submit form", () => {
+  it("holds the submit during the challenge, then hands LiveView one event with the token and the button", async () => {
+    const { button } = mount();
+    bootApi();
+    await settle();
+
+    button.click();
+    button.click();
+    await settle();
+    expect(pushed).toEqual([]);
+    expect(api.execute).toHaveBeenCalledTimes(1);
+
+    api.calls[0].resolve({ response: "token-1" });
+    await settle();
+
+    expect(pushed).toEqual([{ email: "a@example.com", "h-captcha-response": "token-1" }]);
+  });
+
+  it("writes the token inside the container, which LiveView leaves alone on patches", async () => {
+    const { el, button } = mount();
+    bootApi();
+    await settle();
+
+    button.click();
+    await settle();
+    api.calls[0].resolve({ response: "token-1" });
+    await settle();
+
+    expect(el.querySelector('[name="h-captcha-response"]').value).toBe("token-1");
+  });
+
+  it("runs a new challenge on the next submit, since LiveView keeps the page", async () => {
+    const { button } = mount();
+    bootApi();
+    await settle();
+
+    button.click();
+    await settle();
+    api.calls[0].resolve({ response: "token-1" });
+    await settle();
+    button.click();
+    await settle();
+    api.calls[1].resolve({ response: "token-2" });
+    await settle();
+
+    expect(pushed.map((params) => params["h-captcha-response"])).toEqual(["token-1", "token-2"]);
+  });
+
+  it("hands the event without a token when the script failed to load", async () => {
+    const { button } = mount();
+    scripts()[0].onerror();
+    await settle();
+
+    button.click();
+    await settle();
+
+    expect(pushed).toEqual([{ email: "a@example.com" }]);
+  });
+
+  it("sends nothing when the challenge is closed, and runs a new one on the next submit", async () => {
+    const { button } = mount();
+    bootApi();
+    await settle();
+
+    button.click();
+    await settle();
+    api.calls[0].reject("challenge-closed");
+    await settle();
+    expect(pushed).toEqual([]);
+
+    button.click();
+    await settle();
+    expect(api.execute).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("sends nothing natively when requestSubmit fails in a phx-submit form", async () => {
+  const { button } = mount();
+  const native = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+  vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => {
+    throw new Error("unsupported");
+  });
+  bootApi();
+  await settle();
+
+  button.click();
+  await settle();
+  api.calls[0].resolve({ response: "token-1" });
+  await settle();
+
+  expect(native).not.toHaveBeenCalled();
+});
+
+describe("form posted to a controller", () => {
+  it("keeps the lock after the send, since the page changes", async () => {
+    const { form, button } = mount({ form: '<form method="post" action="/verify">' });
+    const sent = [];
+    form.addEventListener("submit", () => sent.push(new FormData(form).get("h-captcha-response")));
+    // jsdom has no navigation: the submit event goes out, and nothing cancels it.
+    vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(function (submitter) {
+      this.dispatchEvent(new SubmitEvent("submit", { submitter, bubbles: true, cancelable: true }));
     });
     bootApi();
-    push();
-    await flush();
+    await settle();
 
-    expect(api.execute).toHaveBeenCalledWith("widget-1", { async: true });
-    expect(submit).toHaveBeenCalledTimes(1);
-    expect(submit.mock.contexts[0]).toBe(form);
-    expect(sent).toEqual({
-      _csrf_token: "csrf-1",
-      submit: "x",
-      "h-captcha-response": "token-1",
-    });
-  });
+    button.click();
+    await settle();
+    api.calls[0].resolve({ response: "token-1" });
+    await settle();
+    button.click();
+    await settle();
 
-  it("writes the token into the field hCaptcha created, after the reset", async () => {
-    const { el, form, push } = mount();
-    const textarea = document.createElement("textarea");
-    textarea.name = "h-captcha-response";
-    el.appendChild(textarea);
-    api.reset.mockImplementation(() => (textarea.value = ""));
-    let atSubmit;
-    submit.mockImplementation(() => (atSubmit = textarea.value));
-    bootApi();
-    push();
-    await flush();
-
-    expect(form.querySelectorAll('[name="h-captcha-response"]')).toHaveLength(1);
-    expect(atSubmit).toBe("token-1");
-  });
-
-  it("submits even when reset throws", async () => {
-    api.reset.mockImplementation(() => {
-      throw new Error("boom");
-    });
-    const { form, push } = mount();
-    bootApi();
-    push();
-    await flush();
-
-    expect(tokenField(form).value).toBe("token-1");
-    expect(submit).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([[{}], [{ id: "other" }]])("ignores the event payload %j", async (payload) => {
-    const { handlers } = mount();
-    bootApi();
-    handlers["hcaptcha:execute"](payload);
-    await flush();
-
-    expect(api.execute).not.toHaveBeenCalled();
-    expect(submit).not.toHaveBeenCalled();
-  });
-
-  it("runs one challenge at a time across hooks", async () => {
-    api.execute.mockReturnValue(new Promise(() => {}));
-    const a = mount({ id: "a" });
-    const b = mount({ id: "b" });
-    bootApi();
-    a.push();
-    b.push();
-    a.push();
-    await flush();
-
+    expect(sent).toEqual(["token-1"]);
     expect(api.execute).toHaveBeenCalledTimes(1);
   });
-
-  it.each(["challenge-closed", "challenge-expired"])(
-    "does not submit on %s and frees the lock",
-    async (code) => {
-      api.execute.mockRejectedValueOnce(code);
-      const a = mount({ id: "a" });
-      const b = mount({ id: "b" });
-      bootApi();
-      a.push();
-      await flush();
-
-      expect(api.reset).toHaveBeenCalledWith("widget-1");
-      expect(submit).not.toHaveBeenCalled();
-
-      b.push();
-      await flush();
-
-      expect(api.execute).toHaveBeenCalledTimes(2);
-      expect(tokenField(b.form).value).toBe("token-1");
-      expect(submit).toHaveBeenCalledTimes(1);
-    },
-  );
 });
 
-describe("failures submit without a token", () => {
-  it.each([
-    ["another error", () => api.execute.mockRejectedValueOnce("network-error"), bootApi],
-    ["a script load error", () => {}, () => scripts()[0].onerror()],
-    [
-      "an API without render",
-      () => {},
-      () => {
-        window.hcaptcha = {};
-        window[onloadName(scripts()[0])]();
-      },
-    ],
-  ])("after %s", async (_name, arrange, trigger) => {
-    arrange();
-    const { form, push } = mount();
-    trigger();
-    push();
-    await flush();
-
-    expect(tokenField(form).value).toBe("");
-    expect(submit).toHaveBeenCalledTimes(1);
-  });
-
-  it("after a render failure, and logs it", async () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    api.render.mockImplementation(() => {
-      throw new Error("missing sitekey");
-    });
-    const { form, push } = mount();
+describe("destroyed", () => {
+  it("removes the widget and stops listening to the form", async () => {
+    const { hook, button } = mount();
     bootApi();
-    push();
-    await flush();
+    await settle();
 
-    expect(error).toHaveBeenCalled();
-    expect(api.execute).not.toHaveBeenCalled();
-    expect(tokenField(form).value).toBe("");
-    expect(submit).toHaveBeenCalledTimes(1);
-  });
-
-  it("clears a token left in the form from an earlier send", async () => {
-    const { form, push } = mount();
-    form.insertAdjacentHTML(
-      "beforeend",
-      '<input type="hidden" name="h-captcha-response" value="old-token">',
-    );
-    scripts()[0].onerror();
-    push();
-    await flush();
-
-    expect(tokenField(form).value).toBe("");
-    expect(submit).toHaveBeenCalledTimes(1);
-  });
-
-  it("after 10 s, and still renders the widget when the script loads late", () =>
-    withFakeTimers(async () => {
-      const { push } = mount();
-      push();
-      await vi.advanceTimersByTimeAsync(10000);
-      expect(submit).toHaveBeenCalledTimes(1);
-      expect(api.render).not.toHaveBeenCalled();
-
-      bootApi();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(api.render).toHaveBeenCalledTimes(1);
-    }));
-
-  it("after 10 s without the onload callback", () =>
-    withFakeTimers(async () => {
-      const { form, push } = mount();
-      push();
-      await vi.advanceTimersByTimeAsync(9999);
-      expect(submit).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(1);
-      expect(submit).toHaveBeenCalledTimes(1);
-      expect(tokenField(form).value).toBe("");
-    }));
-
-  it("after 20 s when the challenge never opens", () =>
-    withFakeTimers(async () => {
-      api.execute.mockReturnValue(new Promise(() => {}));
-      const { form, push } = mount();
-      bootApi();
-      await vi.advanceTimersByTimeAsync(0);
-      push();
-      await vi.advanceTimersByTimeAsync(19999);
-      expect(submit).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(1);
-      expect(submit).toHaveBeenCalledTimes(1);
-      expect(tokenField(form).value).toBe("");
-      expect(api.reset).toHaveBeenCalledWith("widget-1");
-    }));
-
-  it("not once the challenge is open", () =>
-    withFakeTimers(async () => {
-      const execute = pending();
-      api.execute.mockReturnValue(execute.promise);
-      const { form, push } = mount();
-      bootApi();
-      await vi.advanceTimersByTimeAsync(0);
-      push();
-      await vi.advanceTimersByTimeAsync(0);
-      api.render.mock.calls[0][1]["open-callback"]();
-      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-      expect(submit).not.toHaveBeenCalled();
-
-      execute.resolve({ response: "late-token" });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(tokenField(form).value).toBe("late-token");
-      expect(submit).toHaveBeenCalledTimes(1);
-    }));
-});
-
-describe("teardown", () => {
-  it("removes the widget when destroyed", async () => {
-    const { hook } = mount();
-    bootApi();
-    await flush();
     hook.destroyed();
-    await flush();
+    button.click();
+    await settle();
 
     expect(api.remove).toHaveBeenCalledWith("widget-1");
+    expect(api.execute).not.toHaveBeenCalled();
+    expect(pushed).toEqual([{ email: "a@example.com" }]);
   });
 
   it("does not render when destroyed before the API loads", async () => {
     const { hook } = mount();
     hook.destroyed();
+
     bootApi();
-    await flush();
+    await settle();
 
     expect(api.render).not.toHaveBeenCalled();
   });
+
+  it("drops a challenge that answers after the hook is gone", async () => {
+    const { hook, button } = mount();
+    bootApi();
+    await settle();
+
+    button.click();
+    await settle();
+    hook.destroyed();
+    api.calls[0].resolve({ response: "token-1" });
+    await settle();
+
+    expect(pushed).toEqual([]);
+  });
 });
 
-describe("mount", () => {
-  it("logs an error and does nothing without a form", () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const el = document.createElement("div");
-    el.id = "lonely";
-    document.body.appendChild(el);
-    const hook = Object.create(Hcaptcha);
-    hook.el = el;
-    hook.handleEvent = vi.fn();
-    hook.mounted();
+it("logs an error and listens to nothing without a form", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  document.body.innerHTML = '<div id="lonely"></div>';
+  const el = document.getElementById("lonely");
+  el.dataset.hcaptcha = JSON.stringify({ invisible: true, src: SRC, widget: { sitekey: "s" } });
+  const hook = Object.create(Hcaptcha);
+  hook.el = el;
+  hook.mounted();
 
-    expect(error).toHaveBeenCalledWith(expect.stringContaining("#lonely"));
-    expect(hook.handleEvent).not.toHaveBeenCalled();
-    expect(scripts()).toHaveLength(0);
-  });
-
-  it("logs an error and does not mount when the form method is not post", () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { handlers } = mount({ id: "login", method: "get" });
-
-    expect(error).toHaveBeenCalledWith(expect.stringContaining("#login"));
-    expect(handlers).toEqual({});
-    expect(scripts()).toHaveLength(0);
-  });
+  expect(error).toHaveBeenCalledWith("hCaptcha: #lonely must be inside a <form>");
+  error.mockRestore();
 });
