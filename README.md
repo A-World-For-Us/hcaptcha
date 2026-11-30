@@ -34,6 +34,7 @@ All keys are read at runtime. `{:system, "VAR"}` tuples are not supported.
 | `public_key`  | Sitekey, read by `Hcaptcha.Template.display/1` and `Hcaptcha.Components.hcaptcha/1` | none                                 |
 | `http_client` | Module that implements `Hcaptcha.HttpClient`               | `Hcaptcha.Http`                      |
 | `verify_url`  | Siteverify endpoint                                        | `https://api.hcaptcha.com/siteverify` |
+| `api_url`     | API script loaded by the template and the component        | `https://js.hcaptcha.com/1/api.js`   |
 | `timeout`     | Default for the `timeout` option of `verify/2`, in ms      | `5000`                               |
 | `req_options` | Transport options passed to `Req.new/1` (proxy, pool, test `plug`) | `[]`                                 |
 
@@ -235,6 +236,30 @@ config :hcaptcha,
 ```
 
 The mock never calls the network. With the test secret it accepts the test token and `valid_response`. Every other token, `invalid_response` included, returns `:invalid_input_response`. With any other secret it returns `{:error, [:mock_requires_test_secret]}`, so a mock left in production rejects every user and lets nobody through. The mock records nothing and sends no message. To check the request body, stub the API with `Req.Test` (below).
+
+In development, serve a fake API script with `Hcaptcha.MockApi` to keep hCaptcha off the page. Add the plug to the endpoint, before the router:
+
+```elixir
+# lib/my_app_web/endpoint.ex
+if code_reloading? do
+  plug Hcaptcha.MockApi
+end
+```
+
+Then point the widgets to it:
+
+```elixir
+# config/runtime.exs
+if config_env() == :dev do
+  config :hcaptcha,
+    api_url: "/hcaptcha/api.js?delay=2000",
+    public_key: "10000000-ffff-ffff-ffff-000000000001",
+    secret: "0x0000000000000000000000000000000000000000",
+    http_client: Hcaptcha.Http.MockClient
+end
+```
+
+The template and the component run as in production, with the fake script in place of hCaptcha. Each challenge waits `delay` milliseconds, then answers with the test token, which the mock client accepts. The delay shows what users see while hCaptcha runs: try a double click or a slow server there. Remove `:api_url` to use hCaptcha again.
 
 To stub the API itself, use `Req.Test`. It needs `{:plug, "~> 1.15", only: :test}` in your own dependencies, unless Phoenix already brings `plug`:
 

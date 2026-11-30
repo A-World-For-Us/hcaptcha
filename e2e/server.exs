@@ -18,6 +18,7 @@ defmodule E2E.Router do
   use Plug.Router
 
   plug(:csp)
+  plug(:mock)
   plug(:match)
   plug(Plug.Parsers, parsers: [:urlencoded])
   plug(:dispatch)
@@ -78,6 +79,17 @@ defmodule E2E.Router do
         "style-src 'self' #{hcaptcha}; " <>
         "connect-src 'self' #{hcaptcha}"
     )
+  end
+
+  def mock(conn, _opts) do
+    conn = fetch_query_params(conn)
+
+    case conn.query_params["mock"] do
+      nil -> Application.delete_env(:hcaptcha, :api_url)
+      delay -> Application.put_env(:hcaptcha, :api_url, "/hcaptcha/api.js?delay=#{delay}")
+    end
+
+    conn
   end
 
   defp page(conn, title, body) do
@@ -209,6 +221,7 @@ defmodule E2E.Web do
     plug(:put_root_layout, html: {E2E.Layouts, :root})
     plug(:protect_from_forgery)
     plug(:csp)
+    plug(:mock)
   end
 
   scope "/" do
@@ -222,6 +235,7 @@ defmodule E2E.Web do
   forward("/", E2E.Router)
 
   def csp(conn, opts), do: E2E.Router.csp(conn, opts)
+  def mock(conn, opts), do: E2E.Router.mock(conn, opts)
 end
 
 port = String.to_integer(System.get_env("PORT", "4040"))
@@ -244,6 +258,7 @@ defmodule E2E.Endpoint do
   socket("/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]])
 
   plug(E2E.Assets)
+  plug(Hcaptcha.MockApi)
   plug(Plug.Parsers, parsers: [:urlencoded], pass: ["*/*"])
   plug(Plug.Session, @session_options)
   plug(E2E.Web)

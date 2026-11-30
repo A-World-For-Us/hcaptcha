@@ -174,7 +174,7 @@ describe("invisible widget", () => {
     expect(p.win.document.querySelectorAll('[name="h-captcha-response"]')).toHaveLength(1);
   });
 
-  it("posts an empty field after an earlier token was written and its send was blocked", async () => {
+  it("ignores submits after its send, and posts an empty field after a back-forward cache return", async () => {
     const p = page(FORM);
     let block = false;
     p.win.document.addEventListener("submit", (event) => block && event.preventDefault(), true);
@@ -188,6 +188,10 @@ describe("invisible widget", () => {
     expect(p.win.document.querySelector("#w1 textarea").value).toBe("old");
 
     block = false;
+    await p.submit();
+    expect(p.api.executes).toHaveLength(1);
+
+    p.win.dispatchEvent(Object.assign(new p.win.Event("pageshow"), { persisted: true }));
     await p.submit();
     await p.dismiss(new Error("challenge-error"));
 
@@ -261,7 +265,7 @@ describe("invisible widget", () => {
 });
 
 describe("loading", () => {
-  it("sends the form without a token when the script fails to load, and later submits natively", async () => {
+  it("sends the form without a token when the script fails to load, and ignores a second submit", async () => {
     const p = page(FORM);
     p.run({ id: "w1" });
     await p.submit();
@@ -274,7 +278,7 @@ describe("loading", () => {
     expect(p.api.executes).toEqual([]);
 
     await p.submit();
-    expect(p.sent).toHaveLength(2);
+    expect(p.sent).toHaveLength(1);
   });
 
   it("sends the form after the event has finished dispatching when the script already failed", async () => {
@@ -328,7 +332,7 @@ describe("loading", () => {
     expect(p.sent).toHaveLength(1);
   });
 
-  it("renders after a late load, calls onload, and the next submit runs execute", async () => {
+  it("renders after a late load, calls onload, and runs execute on a submit after a back-forward cache return", async () => {
     const p = page(FORM);
     let loaded = 0;
     p.win.mine = () => loaded++;
@@ -342,6 +346,7 @@ describe("loading", () => {
     expect(p.api.renders).toHaveLength(1);
     expect(loaded).toBe(1);
 
+    p.win.dispatchEvent(Object.assign(new p.win.Event("pageshow"), { persisted: true }));
     await p.submit();
     expect(p.api.executes).toEqual([1]);
     expect(p.sent).toHaveLength(1);

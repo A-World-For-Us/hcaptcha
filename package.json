@@ -8,8 +8,8 @@
   "scripts": {
     "build": "esbuild assets/js/template.js --bundle --format=iife --target=es2020 --minify-whitespace --banner:js=\"// Generated from assets/js/template.js by npm run build.\" --outfile=lib/hcaptcha/template.js",
     "test": "vitest run --environment jsdom assets/test",
-    "format": "prettier --write assets e2e package.json",
-    "format:check": "prettier --check assets e2e package.json"
+    "format": "prettier --write assets e2e lib/hcaptcha/mock_api.js package.json",
+    "format:check": "prettier --check assets e2e lib/hcaptcha/mock_api.js package.json"
   },
   "prettier": {
     "printWidth": 100
