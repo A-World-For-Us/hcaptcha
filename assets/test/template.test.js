@@ -27,7 +27,6 @@ function page(body) {
         submitter: event.submitter,
         data: new win.FormData(form, event.submitter),
       });
-      event.preventDefault();
     });
   });
   win.HTMLFormElement.prototype.submit = function () {
@@ -61,16 +60,21 @@ function page(body) {
 
   const run = (...configs) => {
     for (const overrides of configs) {
-      const config = {
+      const {
+        id,
+        nonce = null,
+        ...config
+      } = {
         invisible: true,
         src: SRC,
-        nonce: null,
         callback: null,
         onload: null,
         widget: { sitekey: "k", size: "invisible" },
         ...overrides,
       };
-      win.eval(SOURCE.replace("__CONFIG__", JSON.stringify(config)));
+      const container = win.document.getElementById(id);
+      if (container) container.dataset.hcaptcha = JSON.stringify(config);
+      win.eval(SOURCE.replace("__CONFIG__", JSON.stringify({ id, nonce })));
     }
   };
   const tick = () => new Promise((done) => setTimeout(done));
@@ -80,7 +84,7 @@ function page(body) {
   };
   const loadApi = async () => {
     win.hcaptcha = api;
-    win.hcaptchaElixirTemplateOnload();
+    win.hcaptchaElixirOnload();
     await settle();
   };
   const answer = async (response) => {
@@ -174,27 +178,39 @@ describe("invisible widget", () => {
     expect(p.win.document.querySelectorAll('[name="h-captcha-response"]')).toHaveLength(1);
   });
 
-  it("ignores submits after its send, and posts an empty field after a back-forward cache return", async () => {
+  it("ignores submits after a send that leaves the page, until a back-forward cache return", async () => {
     const p = page(FORM);
-    let block = false;
+    p.run({ id: "w1" });
+    await p.loadApi();
+
+    await p.submit();
+    await p.answer("tok");
+    await p.submit();
+    expect(p.sent).toHaveLength(1);
+    expect(p.api.executes).toHaveLength(1);
+
+    p.win.dispatchEvent(Object.assign(new p.win.Event("pageshow"), { persisted: true }));
+    await p.submit();
+    expect(p.api.executes).toHaveLength(2);
+  });
+
+  it("ends the lock when a handler cancels the send, and posts an empty field when the next challenge fails", async () => {
+    const p = page(FORM);
+    let block = true;
     p.win.document.addEventListener("submit", (event) => block && event.preventDefault(), true);
     p.run({ id: "w1" });
     await p.loadApi();
 
     await p.submit();
-    block = true;
     await p.answer("old");
     expect(p.sent).toEqual([]);
     expect(p.win.document.querySelector("#w1 textarea").value).toBe("old");
 
     block = false;
     await p.submit();
-    expect(p.api.executes).toHaveLength(1);
-
-    p.win.dispatchEvent(Object.assign(new p.win.Event("pageshow"), { persisted: true }));
-    await p.submit();
     await p.dismiss(new Error("challenge-error"));
 
+    expect(p.api.executes).toHaveLength(2);
     expect(p.sent).toHaveLength(1);
     expect(p.sent[0].data.get("h-captcha-response")).toBe("");
   });
@@ -374,7 +390,7 @@ describe("loading", () => {
 
     expect(p.scripts()).toHaveLength(1);
     expect(p.scripts()[0].nonce).toBe("abc");
-    expect(p.scripts()[0].src).toBe(`${SRC}&onload=hcaptchaElixirTemplateOnload`);
+    expect(p.scripts()[0].src).toBe(`${SRC}&onload=hcaptchaElixirOnload`);
   });
 
   it("calls a named onload function once for several widgets", async () => {
@@ -409,6 +425,31 @@ describe("checkbox widget", () => {
       callback: expect.any(Function),
     });
     expect(tokens).toEqual(["tok"]);
+    expect(p.sent).toHaveLength(1);
+  });
+});
+
+describe("LiveView pages", () => {
+  it("takes the container from the hook outside a LiveView", async () => {
+    const p = page('<form id="f"><div id="w1" phx-hook="Hcaptcha"></div></form>');
+    p.run({ id: "w1" });
+    await p.loadApi();
+
+    expect(p.win.document.getElementById("w1").hasAttribute("phx-hook")).toBe(false);
+    expect(p.api.renders).toHaveLength(1);
+  });
+
+  it("leaves a widget inside a LiveView to the hook", async () => {
+    const p = page(
+      '<div data-phx-session="s"><form id="f"><div id="w1" phx-hook="Hcaptcha"></div></form></div>',
+    );
+    p.run({ id: "w1" });
+    await p.settle();
+    await p.submit();
+
+    expect(p.win.document.getElementById("w1").getAttribute("phx-hook")).toBe("Hcaptcha");
+    expect(p.scripts()).toHaveLength(0);
+    expect(p.api.renders).toHaveLength(0);
     expect(p.sent).toHaveLength(1);
   });
 });

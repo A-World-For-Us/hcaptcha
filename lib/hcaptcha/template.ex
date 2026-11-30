@@ -1,6 +1,7 @@
 defmodule Hcaptcha.Template do
   @moduledoc """
-  Renders an hCaptcha widget for forms rendered by controllers, not LiveView `phx-submit` forms.
+  Renders the widget of `Hcaptcha.Components.hcaptcha/1` as a string, for templates other than
+  HEEx.
 
   The API script loads once per page, so several widgets can share a page. Do not load `api.js`
   yourself on such a page.
@@ -16,8 +17,8 @@ defmodule Hcaptcha.Template do
   @widget_options [:theme, :type, :tabindex, :size, :badge]
 
   @doc """
-  Returns the widget HTML as a string. In a HEEx template, write
-  `{Hcaptcha.Template.display(size: "invisible") |> raw()}`.
+  Returns the widget HTML as a string, for templates other than HEEx. In HEEx, use
+  `Hcaptcha.Components.hcaptcha/1`.
 
   ## Options
 
@@ -41,27 +42,43 @@ defmodule Hcaptcha.Template do
   def display(options \\ []) do
     id = "h-captcha-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
-    config = %{
-      id: id,
-      invisible: options[:size] == "invisible",
-      src: api_url(options),
-      nonce: options[:nonce],
-      callback: options[:callback],
-      onload: options[:onload],
-      widget: widget(options)
-    }
-
     IO.iodata_to_binary([
       "<div",
-      attributes(class: options[:class], id: id),
+      attributes(
+        id: id,
+        class: options[:class],
+        "phx-hook": "Hcaptcha",
+        "phx-update": "ignore",
+        "data-hcaptcha": config(options)
+      ),
       "></div>\n<script",
       attributes(nonce: options[:nonce]),
       ">\n",
-      @script_head,
-      Jason.encode!(config, escape: :html_safe),
-      @script_tail,
+      script(id, options[:nonce]),
       "</script>"
     ])
+  end
+
+  @doc false
+  @spec options() :: [atom()]
+  def options, do: @widget_options ++ [:hl, :onload, :callback]
+
+  @doc false
+  @spec config(keyword()) :: String.t()
+  def config(options) do
+    Jason.encode!(%{
+      invisible: options[:size] == "invisible",
+      src: api_url(options),
+      callback: options[:callback],
+      onload: options[:onload],
+      widget: widget(options)
+    })
+  end
+
+  @doc false
+  @spec script(String.t(), String.t() | nil) :: iodata()
+  def script(id, nonce) do
+    [@script_head, Jason.encode!(%{id: id, nonce: nonce}, escape: :html_safe), @script_tail]
   end
 
   defp widget(options) do

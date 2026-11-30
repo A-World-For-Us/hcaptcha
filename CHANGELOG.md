@@ -36,11 +36,11 @@ Transport options, such as a proxy, a connection pool or a test plug, go in the 
 
 In invisible mode, `Hcaptcha.Template.display/1` now listens only to the form that contains the widget. Before, it intercepted every form on the page, so a second form, or a multi-step LiveView form, was sent twice. It runs one challenge per submit and keeps the clicked button. Its listener runs in the capture phase on the form and stops the first, intercepted submit there, so bubbling listeners on the form see only the final submit, while capture listeners on `document` or `window` see every attempt. A submit before the hCaptcha script has loaded waits for it. If the script fails to load or is not ready within 10 seconds, or the challenge neither answers nor opens within 20 seconds, the form is sent without a token, so the server sees `:missing_input_response`. Before, the form was never sent. A script that loads after the 10 seconds still renders the widgets. Once the form is sent, the widget ignores further submits until the page loads again, so a double click sends one request. Use one widget per form.
 
-The new `:nonce` option sets the CSP nonce on the inline script and on the script it adds. Every option is escaped in the HTML and in the script, and the container has an `id` and no `h-captcha` class or `data-*` attribute: the widget settings go through the script. The new `:class` option sets its CSS class. The API script loads once per page with explicit render, and several widgets can share a page. `:onload` names a global function called once when the API is ready. Like `:hl`, the first widget on the page sets it.
+The new `:nonce` option sets the CSP nonce on the inline script and on the script it adds. Every option is escaped in the HTML and in the script. The container has an `id`, no `h-captcha` class, and its settings in one `data-hcaptcha` JSON attribute that hCaptcha does not read. The new `:class` option sets its CSS class. The API script loads once per page with explicit render, and several widgets can share a page. `:onload` names a global function called once when the API is ready. Like `:hl`, the first widget on the page sets it.
 
-### LiveView
+### Component
 
-New `Hcaptcha.Components.hcaptcha/1` component and `Hcaptcha` JavaScript hook for LiveView forms. The server calls `Hcaptcha.Components.execute/2`, then the hook runs the challenge and posts the form to its controller, with the same timeouts as the template. `phoenix_live_view` and `plug` are optional dependencies.
+New `Hcaptcha.Components.hcaptcha/1` component for HEEx, for forms posted to a controller and for LiveView `phx-submit` forms. In a LiveView, the `Hcaptcha` JavaScript hook runs the widget: with `size="invisible"` it runs the challenge on submit, and the token arrives in the params of the `phx-submit` event, with the same timeouts as the template. `phoenix_live_view` and `plug` are optional dependencies.
 
 ### Mock API
 
@@ -50,7 +50,7 @@ The new `:api_url` config sets the URL of the hCaptcha API script. The new `Hcap
 
 #### Template
 
-A `:callback` must not submit the form any more: the template submits it after the callback, so the form would be sent twice. Remove any `<script src=".../api.js">` tag of your own from pages that use `display/1`, or hCaptcha renders the widget twice. CSS or JavaScript that selects `.h-captcha` must use a class set with `:class`. The container has no `data-*` attributes any more, `data-callback` included: the settings and the callback name go through the script. The global functions `hcaptchaCallback` and `onSubmit` are gone.
+A `:callback` must not submit the form any more: the template submits it after the callback, so the form would be sent twice. Remove any `<script src=".../api.js">` tag of your own from pages that use `display/1`, or hCaptcha renders the widget twice. CSS or JavaScript that selects `.h-captcha` must use a class set with `:class`. The hCaptcha `data-*` attributes of the container, `data-callback` included, are gone: the settings and the callback name go in `data-hcaptcha`. The global functions `hcaptchaCallback` and `onSubmit` are gone.
 
 #### Mock secret
 

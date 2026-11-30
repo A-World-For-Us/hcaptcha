@@ -46,43 +46,45 @@ All keys are read at runtime. `{:system, "VAR"}` tuples are not supported.
 
 ### Render the widget
 
-`Hcaptcha.Template.display/1` returns the widget HTML for a form rendered by a controller. In a HEEx template, pass it to `raw/1`.
+`Hcaptcha.Components.hcaptcha/1` renders the widget inside a form, for a form posted to a controller as for a LiveView `phx-submit` form. It needs `phoenix_live_view` (1.1 or later). If you add it after `hcaptcha` was compiled, run `mix deps.compile hcaptcha --force`. Outside HEEx, `Hcaptcha.Template.display/1` returns the same widget as a string.
+
+Invisible. Submitting the form runs the challenge, then sends the form with `h-captcha-response`. Other forms on the page are not touched:
+
+```heex
+<.form for={@form} action={~p"/signup"}>
+  <Hcaptcha.Components.hcaptcha id="signup-captcha" size="invisible" />
+  <button type="submit">Sign up</button>
+</.form>
+```
 
 Checkbox:
 
 ```heex
-<form method="post" action="/somewhere">
-  {Hcaptcha.Template.display() |> raw()}
-</form>
+<.form for={@form} action={~p"/signup"}>
+  <Hcaptcha.Components.hcaptcha id="signup-captcha" />
+  <button type="submit">Sign up</button>
+</.form>
 ```
 
-Invisible. The challenge runs when this form is submitted, and other forms on the page are not touched:
+Several widgets can share a page. If the hCaptcha script does not load within 10 seconds, or the challenge neither answers nor opens within 20 seconds, an invisible form is sent without a token, and `Hcaptcha.verify/2` returns `:missing_input_response`. Use one widget per form. Do not load `api.js` yourself on these pages. The listener runs in the capture phase on the form and stops the first, intercepted submit there: bubbling listeners on the form see only the final submit, while capture listeners on `document` or `window` see every attempt. Once a form posted to a controller is sent, the widget ignores further submits until the page loads again.
 
-```heex
-<form method="post" action="/somewhere">
-  {Hcaptcha.Template.display(size: "invisible") |> raw()}
-</form>
-```
+| Attribute | Use | Default |
+| :-------- | :-- | :------ |
+| `id` | Container id, stable across renders. Required | none |
+| `sitekey` | Sitekey | `:public_key` from config |
+| `size` | `"invisible"` runs the challenge on submit | checkbox |
+| `hl` | Widget language, set by the first widget on the page | detected by hCaptcha |
+| `onload` | Global JavaScript function called when the API is ready, set by the first widget on the page | none |
+| `callback` | Global JavaScript function called with the token | none |
+| `class` | CSS class of the container | none |
+| `nonce` | CSP nonce for the scripts | none |
+| `theme`, `type`, `tabindex`, `badge` | hCaptcha widget settings | none |
 
-Several widgets can share a page. If the hCaptcha script does not load within 10 seconds, or the challenge neither answers nor opens within 20 seconds, an invisible form is sent without a token, and `Hcaptcha.verify/2` returns `:missing_input_response`. Use one widget per form. Do not load `api.js` yourself on these pages. The listener runs in the capture phase on the form and stops the first, intercepted submit there: bubbling listeners on the form see only the final submit, while capture listeners on `document` or `window` see every attempt.
-
-| Option       | Use                                                     | Default                   |
-| :----------- | :------------------------------------------------------ | :------------------------ |
-| `public_key` | Sitekey                                                 | `:public_key` from config |
-| `hl`         | Widget language, set by the first widget on the page    | detected by hCaptcha      |
-| `onload`     | Global JavaScript function called when the API is ready, set by the first widget on the page | none |
-| `callback`   | Global JavaScript function called with the token        | none                      |
-| `class`      | CSS class of the container                              | none                      |
-| `nonce`      | CSP nonce for the scripts                               | none                      |
-| `theme`, `type`, `tabindex`, `size`, `badge` | hCaptcha widget settings | none                |
+Without a sitekey the component raises, so render it under `:if`, or use the test keys.
 
 ### LiveView
 
-`Hcaptcha.Components.hcaptcha/1` and a JavaScript hook cover LiveView forms with `phx-submit`. Do not use the template and the component on one page: each loads the hCaptcha script on its own.
-
-The component needs `phoenix_live_view` (1.1 or later) in your dependencies. If you add it after `hcaptcha` was compiled, run `mix deps.compile hcaptcha --force`.
-
-The hook is in `deps/hcaptcha`. Add `deps` to the esbuild `NODE_PATH`, or add `"hcaptcha": "file:../deps/hcaptcha"` to `assets/package.json`. Register it in `assets/js/app.js`:
+In a LiveView, the `Hcaptcha` hook runs the widget. It is in `deps/hcaptcha`. Add `deps` to the esbuild `NODE_PATH`, or add `"hcaptcha": "file:../deps/hcaptcha"` to `assets/package.json`. Register it in `assets/js/app.js`:
 
 ```javascript
 import { hooks as colocatedHooks } from "phoenix-colocated/my_app";
@@ -94,36 +96,25 @@ const liveSocket = new LiveSocket("/live", Socket, {
 });
 ```
 
-Put the component inside a form that `POST`s to a controller. Without a sitekey the component raises, so render it under `:if`, or use the test keys:
+Use `size="invisible"` in a `phx-submit` form: a ticked checkbox keeps its used token after the server answers. The challenge runs when the form is submitted, before the `phx-submit` event. The token arrives in the event params:
 
 ```heex
-<.form for={@form} action={~p"/verify"} method="post" phx-submit="submit">
-  <Hcaptcha.Components.hcaptcha :if={Hcaptcha.public_key()} id="captcha" />
-  <button type="submit">Log in</button>
+<.form for={@form} phx-submit="save">
+  <Hcaptcha.Components.hcaptcha id="captcha" size="invisible" />
+  <button type="submit">Save</button>
 </.form>
 ```
 
-On `submit`, validate, then call `execute/2`, not in the render that adds the widget. The hook runs the challenge and posts the form with `h-captcha-response`, without the name and value of the clicked button:
-
 ```elixir
-def handle_event("submit", %{"user" => params}, socket) do
-  case validate(params) do
-    :ok -> {:noreply, Hcaptcha.Components.execute(socket, "captcha")}
-    {:error, form} -> {:noreply, assign(socket, form: form)}
+def handle_event("save", params, socket) do
+  case Hcaptcha.verify(params["h-captcha-response"]) do
+    {:ok, _response} -> {:noreply, save(socket, params)}
+    {:error, _errors} -> {:noreply, put_flash(socket, :error, "Please try again")}
   end
 end
 ```
 
-Timeouts work as for the template.
-
-| Attribute | Use | Default |
-| :-------- | :-- | :------ |
-| `id` | Element id, also the `id` for `execute/2`. Required | none |
-| `sitekey` | Sitekey | `:public_key` from config |
-| `hl` | Widget language. The first widget on the page sets it | detected by hCaptcha |
-| `class` | CSS classes | none |
-
-To disable the captcha, do not render the component and set `phx-trigger-action={@trigger}` on the form from `handle_event/3`. Skip `Hcaptcha.verify/2` in the controller on the same condition.
+Each submit runs a new challenge, since the page stays. LiveView locks the form until the server answers, so a double click sends one event. A form that posts to a controller with `phx-trigger-action` carries the token too: verify it in the controller. The challenge runs before the server sees the event, so a submit that fails validation still uses one. In a multi-step form, render the widget only at the last step.
 
 ### Content Security Policy
 
@@ -136,7 +127,7 @@ style-src   https://hcaptcha.com https://*.hcaptcha.com
 connect-src https://hcaptcha.com https://*.hcaptcha.com
 ```
 
-With a nonce policy, pass the nonce to `display/1`. The LiveView hook reuses the nonce of the page's scripts, which is enough with `'strict-dynamic'`:
+With a nonce policy, pass the nonce to the component. The LiveView hook reuses the nonce of the page's scripts, which is enough with `'strict-dynamic'`. In a LiveView, pass the nonce too, or the browser reports the inline script of the first render as blocked (the hook does the work there):
 
 ```elixir
 # router.ex
@@ -158,7 +149,7 @@ end
 ```
 
 ```heex
-{Hcaptcha.Template.display(size: "invisible", nonce: @csp_nonce) |> raw()}
+<Hcaptcha.Components.hcaptcha id="captcha" size="invisible" nonce={@csp_nonce} />
 ```
 
 Set `@csp_nonce` on your own `<script>` tags too.
