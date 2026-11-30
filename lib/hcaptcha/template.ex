@@ -32,7 +32,8 @@ defmodule Hcaptcha.Template do
 
   With `size: "invisible"`, submitting the form runs the challenge, then sends the form with the
   token. If the script does not load within 10 seconds, or the challenge neither answers nor opens
-  within 20 seconds, the form is sent without a token. Use one widget per form.
+  within 20 seconds, the form is sent without a token. Once the form is sent, the widget ignores
+  further submits until the page loads again. Use one widget per form.
 
   Raises when `:class`, `:nonce` or a value sent to the script is not valid UTF-8.
   """

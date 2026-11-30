@@ -55,7 +55,6 @@ async function run(config) {
 
   const sendForm = (submitter) => {
     const formPrototype = window.HTMLFormElement.prototype;
-    busy = false;
     sending = true;
     try {
       formPrototype.requestSubmit.call(form, submitter);
